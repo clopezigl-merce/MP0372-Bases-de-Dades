@@ -31,11 +31,11 @@ F('LPAD',3,(s,n,c)=>String(s).padStart(n,c));F('RPAD',3,(s,n,c)=>String(s).padEn
 const clean=s=>s.replace(/^\s*(REM|SET)\b.*$/gmi,'').replace(/"?\bHR\b"?\./gi,'');
 function pre(s){s=clean(s).replace(/^\s*UNDEFINE\s+(\w+)\s*;?/gmi,(m,v)=>{delete vars[v.toLowerCase()];return''})
 .replace(/&(&?)(\w+)/g,(m,dbl,n)=>{n=n.toLowerCase();if(n in vars)return vars[n];const v=prompt('Introdueix un valor per a '+n+':');if(v===null)throw new Error('Execució cancel·lada');if(dbl)vars[n]=v;return v});
-return s.replace(/\bMINUS\b/gi,'EXCEPT').replace(/\bSYSDATE\b/gi,"DATE('now')")}
+return s.replace(/^\s*COMMIT\s*;?/gmi,'').replace(/\bMINUS\b/gi,'EXCEPT').replace(/\bSYSDATE\b/gi,"DATE('now')")}
 const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const table=r=>'<div class="tw"><table><tr>'+r.columns.map(c=>'<th>'+esc(c)+'</th>').join('')+'</tr>'+r.values.map(v=>'<tr>'+v.map(x=>'<td>'+(x===null?'<i>(null)</i>':esc(x))+'</td>').join('')+'</tr>').join('')+'</table></div><p class="m">'+r.values.length+' files</p>';
 function run(sql){const r=db.exec(pre(sql));return r}
-function show(el,sql){try{const r=run(sql);el.innerHTML=r.length?r.map(table).join(''):'<p class="m">Sentència executada ('+db.getRowsModified()+' files afectades).</p>'}catch(e){el.innerHTML='<p class="err">Error: '+esc(e.message)+'</p>'}}
+function show(el,sql){try{const r=run(sql);el.innerHTML=r.length?r.map(table).join(''):'<p class="m">Sentència executada ('+db.getRowsModified()+' files afectades).</p>'}catch(e){el.innerHTML='<p class="err">Error: '+esc(e.message)+'</p>'}if($('sch'))schema()}
 function schema(){const q=db.exec("SELECT name FROM sqlite_master WHERE type='table' AND name<>'dual' ORDER BY name")[0].values;
 $('sch').innerHTML=q.map(([t])=>'<details><summary>'+t+'</summary><div class="m">'+db.exec('PRAGMA table_info('+t+')')[0].values.map(c=>c[1]+(c[5]?' 🔑':'')).join('<br>')+'</div></details>').join('')}
 async function load(){db=new SQL.Database();reg();const t=await Promise.all(['hr-schema.sql','hr-data.sql'].map(f=>fetch((typeof BASE=='undefined'?'../':BASE)+'assets/data/'+f,{cache:'no-cache'}).then(r=>{if(!r.ok)throw new Error(f);return r.text()})));

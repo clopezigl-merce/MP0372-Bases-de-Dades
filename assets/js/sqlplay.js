@@ -1,5 +1,5 @@
 const CDN='https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/';
-let SQL,db,vars={};const $=id=>document.getElementById(id);
+let SQL,db,vars={},inTx=false,seqs={},lastMsg='';const $=id=>document.getElementById(id);
 const MON=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
 const MONTH=['JANUARY','FEBRUARY','MARCH','APRIL','MAY','JUNE','JULY','AUGUST','SEPTEMBER','OCTOBER','NOVEMBER','DECEMBER'];
 const DAYS=['SUNDAY','MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY'];
@@ -27,19 +27,36 @@ F('ADD_MONTHS',2,(d,n)=>{const x=pd(d);if(!x)return null;x.setUTCMonth(x.getUTCM
 F('MONTHS_BETWEEN',2,(a,b)=>{const x=pd(a),y=pd(b);return(x.getUTCFullYear()-y.getUTCFullYear())*12+x.getUTCMonth()-y.getUTCMonth()+(x.getUTCDate()-y.getUTCDate())/31});
 F('LAST_DAY',1,d=>{const x=pd(d);return iso(new Date(Date.UTC(x.getUTCFullYear(),x.getUTCMonth()+1,0)))});
 F('INITCAP',1,s=>s==null?null:String(s).toLowerCase().replace(/\b\w/g,c=>c.toUpperCase()));
+F('NEXTVAL',1,n=>{const s=seqs[String(n).toLowerCase()];if(!s)throw new Error('ORA-02289: la seqüència no existeix');s.cur=s.cur==null?s.start:s.cur+s.inc;return s.cur});
+F('CURRVAL',1,n=>{const s=seqs[String(n).toLowerCase()];if(!s)throw new Error('ORA-02289: la seqüència no existeix');if(s.cur==null)throw new Error('ORA-08002: la seqüència encara no té valor actual');return s.cur});
 F('LPAD',3,(s,n,c)=>String(s).padStart(n,c));F('RPAD',3,(s,n,c)=>String(s).padEnd(n,c));F('POWER',2,(a,b)=>Math.pow(a,b))}
 const clean=s=>s.replace(/^\s*(REM|SET)\b.*$/gmi,'').replace(/"?\bHR\b"?\./gi,'');
-function pre(s){s=clean(s).replace(/^\s*UNDEFINE\s+(\w+)\s*;?/gmi,(m,v)=>{delete vars[v.toLowerCase()];return''})
+function pre(s){s=clean(s).replace(/\/\*[\s\S]*?\*\//g,'').replace(/--.*$/gm,'').replace(/^\s*UNDEFINE\s+(\w+)\s*;?/gmi,(m,v)=>{delete vars[v.toLowerCase()];return''})
 .replace(/&(&?)(\w+)/g,(m,dbl,n)=>{n=n.toLowerCase();if(n in vars)return vars[n];const v=prompt('Introdueix un valor per a '+n+':');if(v===null)throw new Error('Execució cancel·lada');if(dbl)vars[n]=v;return v});
-return s.replace(/^\s*COMMIT\s*;?/gmi,'').replace(/\bMINUS\b/gi,'EXCEPT').replace(/\bSYSDATE\b/gi,"DATE('now')")}
+s=s.replace(/DEFAULT\s+SYSDATE/gi,"DEFAULT (DATE('now'))")
+.replace(/(\w+)\s+(?:NUMBER|INTEGER|INT)(?:\(\d+(?:\s*,\s*\d+)?\))?\s+GENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY(?:\s+PRIMARY\s+KEY)?/gi,'$1 INTEGER PRIMARY KEY')
+.replace(/ALTER\s+TABLE\s+\w+\s+MODIFY[^;]*/gi,"SELECT 'Avís: MODIFY no canvia res en aquest editor (SQLite)' AS avis")
+.replace(/TRUNCATE\s+TABLE\s+(\w+)/gi,'DELETE FROM $1')
+.replace(/\b(\w+)\.NEXTVAL\b/gi,"NEXTVAL('$1')").replace(/\b(\w+)\.CURRVAL\b/gi,"CURRVAL('$1')");
+return s.replace(/\bMINUS\b/gi,'EXCEPT').replace(/\bSYSDATE\b/gi,"DATE('now')")}
 const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const table=r=>'<div class="tw"><table><tr>'+r.columns.map(c=>'<th>'+esc(c)+'</th>').join('')+'</tr>'+r.values.map(v=>'<tr>'+v.map(x=>'<td>'+(x===null?'<i>(null)</i>':esc(x))+'</td>').join('')+'</tr>').join('')+'</table></div><p class="m">'+r.values.length+' files</p>';
-function run(sql){const r=db.exec(pre(sql));return r}
-function show(el,sql){try{const r=run(sql);el.innerHTML=r.length?r.map(table).join(''):'<p class="m">Sentència executada ('+db.getRowsModified()+' files afectades).</p>'}catch(e){el.innerHTML='<p class="err">Error: '+esc(e.message)+'</p>'}if($('sch'))schema()}
+function split(s){const o=[];let c='',q=null;for(const ch of s){if(q){c+=ch;if(ch==q)q=null}else if(ch=="'"||ch=='"'){q=ch;c+=ch}else if(ch==';'){o.push(c);c=''}else c+=ch}o.push(c);return o.map(x=>x.trim()).filter(Boolean)}
+function updSt(){if($('st'))$('st').textContent='BD HR carregada ✓'+(inTx?' · transacció oberta (sense COMMIT)':'')}
+function run(sql){const res=[];lastMsg='';for(const s of split(pre(sql))){const k=(s.match(/^\w+/)||[''])[0].toUpperCase();let m;
+if(k=='COMMIT'){if(inTx){db.run('COMMIT');inTx=false}lastMsg='Commit completat.';continue}
+if(k=='ROLLBACK'&&!/^ROLLBACK\s+TO/i.test(s)){if(inTx){db.run('ROLLBACK');inTx=false}lastMsg='Rollback completat.';continue}
+if(m=/^CREATE\s+SEQUENCE\s+(\w+)(.*)$/is.exec(s)){const a=/START\s+WITH\s+(-?\d+)/i.exec(m[2]),b=/INCREMENT\s+BY\s+(-?\d+)/i.exec(m[2]);seqs[m[1].toLowerCase()]={cur:null,start:a?+a[1]:1,inc:b?+b[1]:1};lastMsg='Seqüència creada.';continue}
+if(m=/^DROP\s+SEQUENCE\s+(\w+)/i.exec(s)){delete seqs[m[1].toLowerCase()];lastMsg='Seqüència esborrada.';continue}
+if(/^(CREATE|DROP|ALTER)$/.test(k)&&inTx){db.run('COMMIT');inTx=false}
+if(/^(INSERT|UPDATE|DELETE|MERGE|REPLACE)$/.test(k)&&!inTx){db.run('BEGIN');inTx=true}
+res.push(...db.exec(s))}updSt();return res}
+const ora=m=>String(m).replace(/^FOREIGN KEY constraint failed/,'ORA-02291/02292: restricció d’integritat (clau forana) violada').replace(/^UNIQUE constraint failed: (.*)/,'ORA-00001: restricció única violada ($1)').replace(/^NOT NULL constraint failed: (.*)/,'ORA-01400: no es pot inserir NULL a ($1)').replace(/^no such table: (.*)/,'ORA-00942: la taula o vista no existeix ($1)').replace(/^no such column: (.*)/,'ORA-00904: identificador no vàlid ($1)');
+function show(el,sql){try{const r=run(sql);el.innerHTML=r.length?r.map(table).join(''):'<p class="m">'+(lastMsg||'Sentència executada ('+db.getRowsModified()+' files afectades).')+'</p>'}catch(e){el.innerHTML='<p class="err">Error: '+esc(ora(e.message))+'</p>';updSt()}if($('sch'))schema()}
 function schema(){const q=db.exec("SELECT name FROM sqlite_master WHERE type='table' AND name<>'dual' ORDER BY name")[0].values;
 $('sch').innerHTML=q.map(([t])=>'<details><summary>'+t+'</summary><div class="m">'+db.exec('PRAGMA table_info('+t+')')[0].values.map(c=>c[1]+(c[5]?' 🔑':'')).join('<br>')+'</div></details>').join('')}
-async function load(){db=new SQL.Database();reg();const t=await Promise.all(['hr-schema.sql','hr-data.sql'].map(f=>fetch((typeof BASE=='undefined'?'../':BASE)+'assets/data/'+f,{cache:'no-cache'}).then(r=>{if(!r.ok)throw new Error(f);return r.text()})));
-t.forEach(x=>db.exec(clean(x)));schema()}
+async function load(){db=new SQL.Database();inTx=false;seqs={};reg();const t=await Promise.all(['hr-schema.sql','hr-data.sql'].map(f=>fetch((typeof BASE=='undefined'?'../':BASE)+'assets/data/'+f,{cache:'no-cache'}).then(r=>{if(!r.ok)throw new Error(f);return r.text()})));
+t.forEach(x=>db.exec(clean(x)));db.run('PRAGMA foreign_keys=ON');schema()}
 const G={B3:'B3 · Inici SQL',B4:'B4 · Restricció i petició de dades',B8:'B8 · Funcions de grup',B9:'B9 · JOINS',B10:'B10 · Subconsultes'};
 const EX=[
 ['B3','Muestra todos los campos de la tabla <code>jobs</code>.','SELECT * FROM jobs'],
@@ -63,7 +80,7 @@ const a=run(ex[2]).pop(),b=run(u).pop();if(!b){out.innerHTML='<p class="err">La 
 let m='';if(b.columns.length!=a.columns.length)m='Esperava '+a.columns.length+' columnes i en tens '+b.columns.length+'.';
 else if(b.values.length!=a.values.length)m='Esperava '+a.values.length+' files i en tens '+b.values.length+'.';
 else{let x=nm(a),y=nm(b);if(!ex[3]){x.sort();y.sort()}if(x.join()!=y.join())m=ex[3]?'Les dades o l’ordre no coincideixen.':'Les dades no coincideixen.'}
-out.innerHTML=(m?'<p class="err">✗ '+m+' Revisa condicions i columnes.</p>':'<p class="okm">✓ Correcte!</p>')+table(b)}catch(e){out.innerHTML='<p class="err">Error: '+esc(e.message)+'</p>'}}
+out.innerHTML=(m?'<p class="err">✗ '+m+' Revisa condicions i columnes.</p>':'<p class="okm">✓ Correcte!</p>')+table(b)}catch(e){out.innerHTML='<p class="err">Error: '+esc(ora(e.message))+'</p>'}}
 function build(){const c=$('ex');let last='';EX.forEach((ex,i)=>{if(ex[0]!=last){last=ex[0];c.insertAdjacentHTML('beforeend','<h3 id="'+last+'">'+G[last]+'</h3>')}
 const d=document.createElement('div');d.className='xq';d.innerHTML='<p><b>'+(i+1)+'.</b> '+ex[1]+'</p><textarea rows="3" spellcheck="false" placeholder="SELECT ..."></textarea><div class="row"><button class="btn">Comprova</button><button class="btn g">Veure solució</button></div><div></div>';
 const [t,[ok,sol],o]=[d.children[1],d.children[2].children,d.children[3]];ok.onclick=()=>check(ex,t.value,o);
